@@ -1,0 +1,358 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Bluetooth audio test 2</title>
+<style>
+  :root { color-scheme:light; font:100%/1.5 system-ui,sans-serif; color:#142638; background:#eef3f7 }
+  body { margin:0 }
+  main { width:min(100% - 2rem, 42rem); margin:2rem auto 4rem }
+  h1 { font-size:clamp(2rem,7vw,3.2rem); line-height:1.05; letter-spacing:-.045em; margin:0 }
+  h2 { font-size:1.25rem; margin:0 0 .75rem }
+  p { margin:.65rem 0 }
+  section,details { background:white; padding:1.15rem; border:1px solid #cbd7e1; border-radius:1rem; margin:1rem 0 }
+  label { display:block; font-weight:700 }
+  select,button { font:inherit; color:inherit; min-height:48px; border-radius:.65rem; border:1px solid #8399ab; background:#fff; padding:.5rem .8rem }
+  select { width:100%; margin:.4rem 0; padding-right:2rem; appearance:none; background:linear-gradient(45deg,transparent 50%,#142638 50%) calc(100% - 17px) 52%/6px 6px no-repeat,linear-gradient(135deg,#142638 50%,transparent 50%) calc(100% - 11px) 52%/6px 6px no-repeat }
+  button { cursor:pointer; font-weight:650 }
+  button:disabled,select:disabled { opacity:.55; cursor:default }
+  .primary { background:#124e70; color:white; border-color:#124e70 }
+  .actions { display:flex; flex-wrap:wrap; gap:.55rem; margin:.75rem 0 }
+  .status { padding:.7rem .85rem; background:#eaf3f9; border-radius:.55rem }
+  .muted { color:#43596b }
+  pre { white-space:pre-wrap; overflow-wrap:anywhere; font-size:.85rem; max-height:17rem; overflow:auto }
+  li { margin:.35rem 0 }
+  [hidden] { display:none !important }
+</style>
+</head>
+<body>
+<main>
+  <h1>Bluetooth audio test 2</h1>
+  <p>Check when “Unknown Track” appears on the BMW display.</p>
+  <p class="muted">While parked, connect your iPhone to the BMW and open this page in Safari. Use the same Bluetooth source as in the first test, and keep Safari visible. The page plays quiet test tones with simulated Genesis chapter titles.</p>
+  <noscript>This test needs JavaScript enabled.</noscript>
+  <section aria-labelledby="trial-heading">
+    <h2 id="trial-heading">Run a trial</h2>
+    <label for="scenario">Test scenario</label>
+    <select id="scenario"></select>
+    <p id="description" class="muted"></p>
+    <div class="actions">
+      <button id="start" class="primary">Start baseline</button>
+      <button id="run" class="primary" disabled>Run transition</button>
+      <button id="stop" disabled>Stop</button>
+    </div>
+    <p id="status" class="status" role="status">Choose a scenario and start the baseline.</p>
+    <p id="current" class="muted">Audio stopped.</p>
+    <p id="unsupported" hidden>This browser does not expose Media Session metadata. Use iPhone Safari for the BMW title tests.</p>
+  </section>
+  <section aria-labelledby="result-heading">
+    <h2 id="result-heading">BMW display</h2>
+    <p id="result-prompt">Watch the display during the transition and for at least 5 seconds afterward.</p>
+    <div class="actions" id="results">
+      <button data-result="Brief Unknown Track" disabled>Brief Unknown Track</button>
+      <button data-result="Still Unknown Track" disabled>Still Unknown Track</button>
+      <button data-result="Expected title only" disabled>Expected title only</button>
+      <button data-result="Other or unsure" disabled>Other or unsure</button>
+    </div>
+    <p class="muted">Try each scenario at least three times. If the baseline itself shows Unknown Track, wait for it to settle before running the transition.</p>
+    <ul id="history"></ul>
+  </section>
+  <details>
+    <summary>Event log</summary>
+    <div class="actions"><button id="copy">Copy results and log</button></div>
+    <p id="copy-status" role="status"></p>
+    <pre id="log" tabindex="0"></pre>
+  </details>
+</main>
+<audio id="player" preload="auto" loop></audio>
+<script>
+'use strict';
+
+const scenarios = [
+  { id:'flow-fixed', name:'Continuous audio · fixed title',
+    description:'Play through a chapter marker in one file. Keep Genesis on display without rewriting metadata.' },
+  { id:'flow-changing', name:'Continuous audio · changing title',
+    description:'Play through the same marker in one file. Change Genesis 1 to Genesis 2 at the marker.' },
+  { id:'seek-fixed', name:'Seek within one file · fixed title',
+    description:'Jump directly to the second chapter marker. Keep Genesis on display without rewriting metadata.' },
+  { id:'swap-fixed', name:'Swap files · fixed title',
+    description:'Replace the audio source on the same player and immediately request playback. Leave metadata untouched.' },
+  { id:'swap-before', name:'Swap files · title before source change',
+    description:'Set the new chapter title immediately before replacing the source and requesting playback.' },
+  { id:'swap-playing', name:'Swap files · title when playback resumes',
+    description:'Replace the source, request playback, and set the new chapter title on the playing event.' },
+  { id:'swap-delayed', name:'Swap files · title 1 second after playback resumes',
+    description:'Replace the source, request playback, and set the new chapter title 1 second after the playing event.' }
+];
+
+const get = id => document.getElementById(id);
+const player = get('player');
+const select = get('scenario');
+const session = window.MediaMetadata && navigator.mediaSession;
+const resultButtons = [...document.querySelectorAll('[data-result]')];
+const waitFor = 5000;
+const marker = 60;
+let clips;
+let trial;
+let phase = 'idle';
+let timer;
+let source = '';
+let title = '';
+let trialNumber = 0;
+const events = [];
+const observations = [];
+
+for (const item of scenarios) select.add(new Option(item.name, item.id));
+get('unsupported').hidden = Boolean(session);
+
+function scenario() {
+  return scenarios.find(item => item.id === select.value);
+}
+
+function log(message) {
+  const elapsed = trial ? ' +' + (performance.now() - trial.started).toFixed(0) + ' ms' : '';
+  events.push(new Date().toISOString() + elapsed + '  ' + message);
+  get('log').textContent = events.join('\n');
+}
+
+function render(message) {
+  get('status').textContent = message;
+  get('current').textContent = source ? source + ' · Requested title: ' + title : 'Audio stopped.';
+  select.disabled = phase !== 'idle';
+  get('start').disabled = phase !== 'idle';
+  get('run').disabled = phase !== 'ready' || player.paused;
+  get('stop').disabled = phase === 'idle';
+  for (const button of resultButtons) button.disabled = phase !== 'result';
+  get('result-prompt').textContent = phase === 'result'
+    ? 'Record what you saw from the start of the transition until now.'
+    : 'Watch the display during the transition and for at least 5 seconds afterward.';
+}
+
+function describe() {
+  get('description').textContent = scenario().description;
+}
+
+function setTitle(value) {
+  title = value;
+  if (session) session.metadata = new MediaMetadata({title, artist:'King James Bible', album:'Bluetooth audio test'});
+  log('Title requested: ' + value + (session ? '' : ' (Media Session unavailable)'));
+}
+
+// Render the same two tone segments as one WAV and as two independent WAVs.
+function wav(first, count) {
+  const rate = 8000;
+  const frames = rate * marker * count;
+  const bytes = new ArrayBuffer(44 + 2 * frames);
+  const view = new DataView(bytes);
+  function tag(offset, value) {
+    for (let i = 0; i < value.length; i++) view.setUint8(offset + i, value.charCodeAt(i));
+  }
+  tag(0, 'RIFF');
+  view.setUint32(4, bytes.byteLength - 8, true);
+  tag(8, 'WAVE');
+  tag(12, 'fmt ');
+  view.setUint32(16, 16, true);
+  view.setUint16(20, 1, true);
+  view.setUint16(22, 1, true);
+  view.setUint32(24, rate, true);
+  view.setUint32(28, rate * 2, true);
+  view.setUint16(32, 2, true);
+  view.setUint16(34, 16, true);
+  tag(36, 'data');
+  view.setUint32(40, frames * 2, true);
+  for (let i = 0; i < frames; i++) {
+    const time = i / rate;
+    const chapter = first + Math.floor(time / marker);
+    const frequency = chapter === 1 ? 330 : 440;
+    const envelope = .72 + .28 * Math.cos(2 * Math.PI * time);
+    view.setInt16(44 + i * 2, 2900 * envelope * Math.sin(2 * Math.PI * frequency * time), true);
+  }
+  return URL.createObjectURL(new Blob([bytes], {type:'audio/wav'}));
+}
+
+function setSource(key, label) {
+  source = label;
+  player.src = clips[key];
+  log('Source set: ' + label);
+}
+
+function schedule(callback, delay) {
+  clearTimeout(timer);
+  timer = setTimeout(callback, delay);
+}
+
+function stop(message = 'Stopped. Start a baseline for the next trial.') {
+  clearTimeout(timer);
+  trial = null;
+  phase = 'idle';
+  player.pause();
+  player.removeAttribute('src');
+  player.load();
+  if (session) session.metadata = null;
+  source = '';
+  title = '';
+  render(message);
+}
+
+function fail(message) {
+  log('Trial ended: ' + message);
+  stop(message);
+}
+
+function requestPlayback() {
+  const active = trial;
+  log('play() requested');
+  player.play().catch(error => {
+    if (active === trial) fail('Playback failed. Start the baseline again. ' + error.message);
+  });
+}
+
+function start() {
+  if (phase !== 'idle') return;
+  const item = scenario();
+  trial = {item, number:++trialNumber, started:performance.now()};
+  phase = 'starting';
+  log('Trial ' + trial.number + ' · ' + item.name);
+  try {
+    clips ||= {continuous:wav(1, 2), a:wav(1, 1), b:wav(2, 1)};
+    setTitle(item.id.endsWith('fixed') ? 'Genesis' : 'Genesis 1');
+    if (item.id.startsWith('swap')) setSource('a', 'File A');
+    else setSource('continuous', 'Continuous file');
+    render('Starting playback…');
+    schedule(() => fail('Playback did not start. Try the baseline again.'), 15000);
+    requestPlayback();
+  } catch (error) {
+    fail('Could not start the baseline. ' + error.message);
+  }
+}
+
+function observe() {
+  phase = 'observing';
+  render('Watch the BMW display for 5 seconds.');
+  schedule(() => {
+    phase = 'result';
+    render('Record what the BMW display showed.');
+  }, waitFor);
+}
+
+function run() {
+  if (phase !== 'ready' || player.paused) return;
+  const id = trial.item.id;
+  log('Transition requested');
+  if (id.startsWith('flow')) {
+    // The setup seek happens before the measured marker crossing.
+    phase = 'approach';
+    player.currentTime = marker - 10;
+    log('Setup seek to 10 seconds before the marker');
+    render('Watch the display now. The chapter marker is 10 seconds away. Record only what happens at or after the marker.');
+    schedule(() => fail('Playback did not reach the marker. Try again.'), 20000);
+  } else if (id === 'seek-fixed') {
+    phase = 'seeking';
+    player.currentTime = marker;
+    log('Seek requested to the chapter marker');
+    render('Watch the BMW display.');
+    schedule(() => fail('The seek did not complete. Try again.'), 15000);
+  } else {
+    phase = 'swapping';
+    if (id === 'swap-before') setTitle('Genesis 2');
+    setSource('b', 'File B');
+    render('Swapping audio sources. Watch the BMW display.');
+    schedule(() => fail('The new source did not start. Try again.'), 15000);
+    requestPlayback();
+  }
+}
+
+player.addEventListener('playing', () => {
+  if (!trial) return;
+  log('playing · ' + source + ' at ' + player.currentTime.toFixed(2) + ' s');
+  if (phase === 'starting') {
+    clearTimeout(timer);
+    phase = 'ready';
+    render('Wait until the BMW shows ' + title + ', then tap Run transition.');
+  } else if (phase === 'ready') {
+    render('Wait until the BMW shows ' + title + ', then tap Run transition.');
+  } else if (phase === 'swapping') {
+    const id = trial.item.id;
+    if (id === 'swap-playing') setTitle('Genesis 2');
+    if (id === 'swap-delayed') {
+      phase = 'delaying';
+      render('Playback resumed. Title update in 1 second.');
+      schedule(() => {
+        setTitle('Genesis 2');
+        observe();
+      }, 1000);
+    } else {
+      observe();
+    }
+  }
+});
+
+player.addEventListener('timeupdate', () => {
+  if (phase !== 'approach' || player.seeking || player.currentTime < marker) return;
+  log('Chapter marker detected at ' + player.currentTime.toFixed(2) + ' s');
+  if (trial.item.id === 'flow-changing') setTitle('Genesis 2');
+  observe();
+});
+
+player.addEventListener('seeked', () => {
+  if (!trial) return;
+  log('seeked at ' + player.currentTime.toFixed(2) + ' s');
+  if (phase === 'seeking') observe();
+});
+
+for (const type of ['emptied', 'loadstart', 'loadedmetadata', 'waiting', 'pause', 'seeking']) {
+  player.addEventListener(type, () => {
+    if (trial) log(type);
+    if (type === 'pause' && trial && phase === 'ready') {
+      render('Playback paused. Resume from the phone’s media controls or stop and start again.');
+    }
+  });
+}
+
+player.addEventListener('error', () => {
+  if (trial && player.error) fail('Audio could not load. Start a new baseline.');
+});
+
+for (const button of resultButtons) {
+  button.addEventListener('click', () => {
+    if (phase !== 'result') return;
+    const entry = trial.number + '. ' + trial.item.name + ' — ' + button.dataset.result;
+    observations.push(entry);
+    log('BMW observation: ' + button.dataset.result);
+    const row = document.createElement('li');
+    row.textContent = entry;
+    get('history').append(row);
+    stop('Result saved on this page. Start another trial when ready.');
+  });
+}
+
+get('copy').addEventListener('click', async () => {
+  const report = ['Bluetooth audio test 2', navigator.userAgent, '', 'BMW observations',
+    ...observations, '', 'Browser events', ...events].join('\n');
+  try {
+    await navigator.clipboard.writeText(report);
+    get('copy-status').textContent = 'Copied.';
+  } catch {
+    const box = document.createElement('textarea');
+    box.value = report;
+    box.setAttribute('aria-label', 'Results and event log');
+    box.readOnly = true;
+    box.rows = 8;
+    box.style.width = '100%';
+    get('copy-status').replaceChildren('Select and copy the report below.', box);
+    box.select();
+  }
+});
+
+select.addEventListener('change', describe);
+get('start').addEventListener('click', start);
+get('run').addEventListener('click', run);
+get('stop').addEventListener('click', () => {
+  log('Stopped by user');
+  stop();
+});
+describe();
+</script>
+</body>
+</html>
