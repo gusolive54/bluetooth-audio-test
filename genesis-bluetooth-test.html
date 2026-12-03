@@ -1,0 +1,271 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Genesis Bluetooth audio test</title>
+<style>
+  :root { color-scheme:light; font:100%/1.5 system-ui,sans-serif; color:#142638; background:#eef3f7 }
+  body { margin:0 }
+  main { width:min(100% - 2rem, 42rem); margin:2rem auto 4rem }
+  h1 { font-size:clamp(2rem,7vw,3.2rem); line-height:1.05; letter-spacing:-.045em; margin:0 }
+  h2 { font-size:1.25rem; margin:0 0 .75rem }
+  p { margin:.65rem 0 }
+  section,details { background:white; padding:1.15rem; border:1px solid #cbd7e1; border-radius:1rem; margin:1rem 0 }
+  label { display:block; font-weight:700 }
+  select,button { font:inherit; color:inherit; min-height:48px; border-radius:.65rem; border:1px solid #8399ab; background:#fff; padding:.5rem .8rem }
+  select { width:100%; margin:.4rem 0; padding-right:2rem; appearance:none; background:linear-gradient(45deg,transparent 50%,#142638 50%) calc(100% - 17px) 52%/6px 6px no-repeat,linear-gradient(135deg,#142638 50%,transparent 50%) calc(100% - 11px) 52%/6px 6px no-repeat }
+  button { cursor:pointer; font-weight:650 }
+  button:disabled,select:disabled { opacity:.55; cursor:default }
+  .primary { background:#124e70; color:white; border-color:#124e70 }
+  .actions { display:flex; flex-wrap:wrap; gap:.55rem; margin:.75rem 0 }
+  .status { padding:.7rem .85rem; background:#eaf3f9; border-radius:.55rem }
+  .muted { color:#43596b }
+  pre { white-space:pre-wrap; overflow-wrap:anywhere; font-size:.85rem; max-height:17rem; overflow:auto }
+  li { margin:.35rem 0 }
+  [hidden] { display:none !important }
+
+  progress { width:100%; accent-color:#124e70 }
+  a { color:#124e70 }
+</style>
+</head>
+<body>
+<main>
+  <h1>Genesis Bluetooth audio test</h1>
+  <p>Check whether the BMW keeps showing <strong>Genesis</strong> when the reading moves from Chapter 1 to Chapter 2.</p>
+  <p class="muted">While parked, open this page in iPhone Safari with the BMW set to Bluetooth Audio. Keep Safari visible during each trial.</p>
+  <section aria-labelledby="trial-heading">
+    <h2 id="trial-heading">Run a trial</h2>
+    <label for="scenario">How to change chapters</label>
+    <select id="scenario">
+      <option value="flow">Play through into Chapter 2</option>
+      <option value="jump">Jump straight to Chapter 2</option>
+    </select>
+    <p id="instructions"></p>
+    <div class="actions">
+      <button id="start" class="primary">Start baseline</button>
+      <button id="run" class="primary" disabled>Run transition</button>
+      <button id="stop" disabled>Stop</button>
+    </div>
+    <p class="status" id="status" role="status">Choose a test and start the baseline.</p>
+    <p class="muted" id="position">Audio stopped.</p>
+    <p id="unsupported" hidden>This browser cannot set the Bluetooth title. Run the title test in iPhone Safari.</p>
+    <noscript>Enable JavaScript to run this test.</noscript>
+  </section>
+  <section aria-labelledby="result-heading">
+    <h2 id="result-heading">BMW display</h2>
+    <p>Record startup separately from any change you see during the transition.</p>
+    <label for="baseline">What happened at startup?</label>
+    <select id="baseline">
+      <option value="Not recorded">Choose a startup observation</option>
+      <option>Genesis appeared without a flash</option>
+      <option>Unknown appeared briefly, then Genesis</option>
+      <option>Genesis never appeared</option>
+      <option>Other or unsure</option>
+    </select>
+    <div class="actions">
+      <button id="baseline-only" disabled>Save startup result only</button>
+    </div>
+    <div class="actions" id="results">
+      <button data-result="Genesis stayed visible" disabled>Genesis stayed visible</button>
+      <button data-result="Brief Unknown Track" disabled>Brief Unknown Track</button>
+      <button data-result="Still Unknown Track" disabled>Still Unknown Track</button>
+      <button data-result="Other or unsure" disabled>Other or unsure</button>
+    </div>
+    <ul id="history"></ul>
+  </section>
+  <details>
+    <summary>Event log and results</summary>
+    <div class="actions"><button id="copy">Copy results and log</button></div>
+    <p id="copy-status" role="status"></p>
+    <pre id="log" tabindex="0"></pre>
+  </details>
+  <p class="muted" id="credit">Genesis chapters 1 and 2 in the King James Version, joined from the public-domain reading by <a href="https://www.publicdomainaudiobibles.com/KJV.html">Public Domain Audio Bibles</a>. The source uses a synthesized voice.</p>
+</main>
+<audio id="player" preload="metadata" src="genesis-bluetooth-reading.wav"></audio>
+<script>
+'use strict';
+
+const chapterTwo = 255.918125;
+const leadIn = 30;
+const get = id => document.getElementById(id);
+const player = get('player');
+const scenario = get('scenario');
+const baseline = get('baseline');
+const resultButtons = [...document.querySelectorAll('[data-result]')];
+const session = window.MediaMetadata && navigator.mediaSession;
+const history = [];
+const events = [];
+let trial = 0;
+let phase = 'idle';
+let timeout;
+let interrupted = false;
+
+get('unsupported').hidden = Boolean(session);
+
+function log(text) {
+  events.push(new Date().toISOString() + '  ' + text);
+  get('log').textContent = events.join('\n');
+}
+
+function describe() {
+  get('instructions').textContent = scenario.value === 'flow'
+    ? 'Start about 30 seconds before Chapter 2. Tap Run transition once Genesis appears, then keep listening as the reading crosses into Chapter 2.'
+    : 'Start in Chapter 1. Once Genesis appears, tap Run transition to jump to Chapter 2 in the same recording.';
+}
+
+function render(message) {
+  get('status').textContent = message;
+  scenario.disabled = phase !== 'idle';
+  get('start').disabled = phase !== 'idle';
+  get('run').disabled = phase !== 'ready' || player.paused;
+  get('stop').disabled = phase === 'idle';
+  get('baseline-only').disabled = !['ready', 'baseline-ended'].includes(phase) || baseline.selectedIndex === 0;
+  for (const button of resultButtons) button.disabled = phase !== 'result';
+}
+
+function updatePosition() {
+  const seconds = player.currentTime;
+  const clock = Math.floor(seconds / 60) + ':' + String(Math.floor(seconds % 60)).padStart(2, '0');
+  get('position').textContent = phase === 'idle' ? 'Audio stopped.'
+    : (seconds >= chapterTwo ? 'Chapter 2' : 'Chapter 1') + ' · ' + clock + ' into recording';
+}
+
+function finish(message) {
+  clearTimeout(timeout);
+  phase = 'idle';
+  player.pause();
+  if (session) session.metadata = null;
+  render(message);
+  updatePosition();
+}
+
+function start() {
+  phase = 'starting';
+  interrupted = false;
+  baseline.selectedIndex = 0;
+  const active = ++trial;
+  log('Trial ' + trial + ' · ' + scenario.selectedOptions[0].textContent);
+  if (session) {
+    session.metadata = new MediaMetadata({title:'Genesis', artist:'King James Bible', album:'Genesis'});
+    log('Title requested: Genesis');
+  }
+  const startAt = scenario.value === 'flow' ? chapterTwo - leadIn : 0;
+  player.currentTime = startAt;
+  log('Baseline position requested: ' + startAt.toFixed(2) + ' s');
+  render('Starting the Genesis recording…');
+  timeout = setTimeout(() => finish('Audio did not start. Tap Start baseline to retry.'), 20000);
+  player.play().catch(error => {
+    if (trial !== active || phase === 'idle') return;
+    log('Playback failed: ' + error.message);
+    finish('Playback failed. Check your connection and try again.');
+  });
+}
+
+function observe() {
+  clearTimeout(timeout);
+  phase = 'watch';
+  log('Chapter 2 reached at ' + player.currentTime.toFixed(2) + ' s');
+  render('Chapter 2. Watch the BMW for five more seconds.');
+  timeout = setTimeout(() => {
+    phase = 'result';
+    render(interrupted ? 'Playback was interrupted. Use Other or unsure, or stop and retry.' : 'Record what the BMW showed during the transition.');
+  }, 5000);
+}
+
+function run() {
+  if (phase !== 'ready' || player.paused) return;
+  if (player.currentTime >= chapterTwo) {
+    finish('Chapter 2 already started. Start a fresh baseline and tap Run transition sooner.');
+    return;
+  }
+  log('Transition requested at ' + player.currentTime.toFixed(2) + ' s');
+  if (scenario.value === 'jump') {
+    phase = 'jumping';
+    player.currentTime = chapterTwo;
+    render('Jumping to Chapter 2. Watch the BMW now.');
+    timeout = setTimeout(() => finish('The chapter jump did not complete. Try again.'), 15000);
+  } else {
+    phase = 'approaching';
+    render('Keep listening. Watch the BMW as the reader starts Chapter 2.');
+    timeout = setTimeout(() => finish('Playback did not reach Chapter 2. Try again.'), 60000);
+  }
+}
+
+function save(outcome) {
+  const line = 'Trial ' + trial + ' · ' + scenario.selectedOptions[0].textContent
+    + ' · Startup: ' + baseline.value + ' · Transition: ' + outcome;
+  history.push(line);
+  log(line);
+  const item = document.createElement('li');
+  item.textContent = line;
+  get('history').append(item);
+  finish('Result saved. Choose a test or start another baseline.');
+}
+
+player.addEventListener('playing', () => {
+  if (phase === 'idle') return;
+  log('Playing at ' + player.currentTime.toFixed(2) + ' s');
+  if (phase === 'starting') {
+    clearTimeout(timeout);
+    phase = 'ready';
+  }
+  if (phase === 'ready') render('Once the BMW shows Genesis, tap Run transition.');
+});
+player.addEventListener('timeupdate', () => {
+  updatePosition();
+  if (phase === 'approaching' && !player.seeking && player.currentTime >= chapterTwo) observe();
+  if (phase === 'ready' && player.currentTime >= chapterTwo) {
+    phase = 'baseline-ended';
+    player.pause();
+    render('Chapter 2 started before the test was armed. Save your startup result or tap Stop to try again.');
+  }
+});
+player.addEventListener('seeked', () => {
+  if (phase === 'idle') return;
+  log('Seek complete at ' + player.currentTime.toFixed(2) + ' s');
+  if (phase === 'jumping' && Math.abs(player.currentTime - chapterTwo) < .3) observe();
+});
+for (const event of ['waiting', 'pause', 'ended', 'error']) {
+  player.addEventListener(event, () => {
+    if (phase === 'idle') return;
+    log(event + ' at ' + player.currentTime.toFixed(2) + ' s');
+    if (event === 'error' || event === 'ended') finish('Playback stopped. Start again to run a fresh trial.');
+    else if (event === 'pause' && phase === 'ready') render('Playback paused. Resume from the phone or start again.');
+    else if (event === 'pause' && (phase === 'watch' || phase === 'approaching')) interrupted = true;
+  });
+}
+
+get('start').addEventListener('click', start);
+get('run').addEventListener('click', run);
+get('stop').addEventListener('click', () => {
+  log('Stopped by user');
+  finish('Stopped. Start a new baseline when ready.');
+});
+scenario.addEventListener('change', describe);
+baseline.addEventListener('change', () => {
+  get('baseline-only').disabled = !['ready', 'baseline-ended'].includes(phase) || baseline.selectedIndex === 0;
+});
+get('baseline-only').addEventListener('click', () => save('Not run'));
+for (const button of resultButtons) button.addEventListener('click', () => save(button.dataset.result));
+
+get('copy').addEventListener('click', async () => {
+  const report = ['Genesis Bluetooth audio test', navigator.userAgent, '', 'BMW observations',
+    ...history, '', 'Browser events', ...events].join('\n');
+  try {
+    await navigator.clipboard.writeText(report);
+    get('copy-status').textContent = 'Copied.';
+  } catch {
+    const box = document.createElement('textarea');
+    box.value = report;
+    box.readOnly = true;
+    box.rows = 8;
+    box.setAttribute('aria-label','Results and event log');
+    get('copy-status').replaceChildren('Select and copy the report below.', box);
+    box.select();
+  }
+});
+describe();
+</script>
+</body>
+</html>
