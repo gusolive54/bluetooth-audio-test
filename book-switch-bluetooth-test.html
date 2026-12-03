@@ -1,0 +1,243 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Genesis to Exodus Bluetooth test</title>
+<style>
+  :root { color-scheme:light; font:100%/1.5 system-ui,sans-serif; color:#142638; background:#eef3f7 }
+  body { margin:0 }
+  main { width:min(100% - 2rem, 42rem); margin:2rem auto 4rem }
+  h1 { font-size:clamp(2rem,7vw,3.2rem); line-height:1.05; letter-spacing:-.045em; margin:0 }
+  h2 { font-size:1.25rem; margin:0 0 .75rem }
+  p { margin:.65rem 0 }
+  section,details { background:white; padding:1.15rem; border:1px solid #cbd7e1; border-radius:1rem; margin:1rem 0 }
+  label { display:block; font-weight:700 }
+  select,button { font:inherit; color:inherit; min-height:48px; border-radius:.65rem; border:1px solid #8399ab; background:#fff; padding:.5rem .8rem }
+  select { width:100%; margin:.4rem 0; padding-right:2rem; appearance:none; background:linear-gradient(45deg,transparent 50%,#142638 50%) calc(100% - 17px) 52%/6px 6px no-repeat,linear-gradient(135deg,#142638 50%,transparent 50%) calc(100% - 11px) 52%/6px 6px no-repeat }
+  button { cursor:pointer; font-weight:650 }
+  button:disabled,select:disabled { opacity:.55; cursor:default }
+  .primary { background:#124e70; color:white; border-color:#124e70 }
+  .actions { display:flex; flex-wrap:wrap; gap:.55rem; margin:.75rem 0 }
+  .status { padding:.7rem .85rem; background:#eaf3f9; border-radius:.55rem }
+  .muted { color:#43596b }
+  pre { white-space:pre-wrap; overflow-wrap:anywhere; font-size:.85rem; max-height:17rem; overflow:auto }
+  li { margin:.35rem 0 }
+  [hidden] { display:none !important }
+
+  progress { width:100%; accent-color:#124e70 }
+  a { color:#124e70 }
+</style>
+</head>
+<body>
+<main>
+<h1>Genesis to Exodus Bluetooth test</h1>
+<p>Check what the BMW shows when both the recording and the book title change.</p>
+<p class="muted">While parked, open this page in iPhone Safari with the BMW set to Bluetooth Audio. Keep Safari visible during the test.</p>
+<section aria-labelledby="trial-heading">
+<h2 id="trial-heading">Switch books</h2>
+<ol>
+<li>Start Genesis and wait for the BMW to show <strong>Genesis</strong>.</li>
+<li>Tap <strong>Switch to Exodus</strong> and watch the BMW immediately.</li>
+<li>Record any flash of “Unknown Track” and whether <strong>Exodus</strong> eventually appears.</li>
+</ol>
+<div class="actions">
+<button id="start" class="primary">Start Genesis</button>
+<button id="switch" class="primary" disabled>Switch to Exodus</button>
+<button id="stop" disabled>Stop</button>
+</div>
+<p class="status" role="status" id="status">Tap Start Genesis to begin.</p>
+<p class="muted" id="unsupported" hidden>This browser cannot set the Bluetooth title. Use iPhone Safari for the BMW test.</p>
+<noscript>Enable JavaScript to run this test.</noscript>
+</section>
+<section aria-labelledby="result-heading">
+<h2 id="result-heading">BMW display</h2>
+<label for="baseline">At Genesis startup</label>
+<select id="baseline">
+<option>Not recorded</option>
+<option>Genesis appeared without a flash</option>
+<option>Unknown flashed, then Genesis appeared</option>
+<option>Genesis never appeared</option>
+<option>Other or unsure</option>
+</select>
+<div class="actions"><button id="startup-only" disabled>Save startup result only</button></div>
+<label for="display">During the switch</label>
+<select id="display" disabled>
+<option value="">Choose what you saw</option>
+<option>No Unknown Track</option>
+<option>Brief Unknown Track</option>
+<option>Still Unknown Track after five seconds</option>
+<option>Other or unsure</option>
+</select>
+<label for="ending">Title after the switch</label>
+<select id="ending" disabled>
+<option value="">Choose the final title</option>
+<option>Exodus</option>
+<option>Genesis</option>
+<option>Unknown Track</option>
+<option>Other or unsure</option>
+</select>
+<div class="actions"><button id="save" disabled>Save switch result</button></div>
+<ul id="history"></ul>
+</section>
+<details>
+<summary>Event log and results</summary>
+<div class="actions"><button id="copy">Copy results and log</button></div>
+<p id="copy-status" role="status"></p>
+<pre id="log" tabindex="0"></pre>
+</details>
+<p class="muted">The test uses the opening readings from Genesis and Exodus in the King James Version. The synthesized recordings are from <a href="https://www.publicdomainaudiobibles.com/KJV.html">Public Domain Audio Bibles</a>.</p>
+</main>
+<audio id="player" preload="none"></audio>
+<script>
+'use strict';
+const get = id => document.getElementById(id);
+const player = get('player');
+const baseline = get('baseline');
+const display = get('display');
+const ending = get('ending');
+const session = window.MediaMetadata && navigator.mediaSession;
+const events = [];
+const results = [];
+let phase = 'idle';
+let trial = 0;
+let timer;
+let interrupted = false;
+get('unsupported').hidden = Boolean(session);
+
+function log(message) {
+  events.push(new Date().toISOString() + '  ' + message);
+  get('log').textContent = events.join('\n');
+}
+
+function buttons() {
+  get('start').disabled = phase !== 'idle';
+  get('switch').disabled = phase !== 'ready' || player.paused;
+  get('stop').disabled = phase === 'idle';
+  baseline.disabled = phase === 'idle';
+  get('startup-only').disabled = phase !== 'ready' || baseline.selectedIndex === 0;
+  display.disabled = ending.disabled = phase !== 'result';
+  get('save').disabled = phase !== 'result' || !display.value || !ending.value;
+}
+
+function render(message) {
+  get('status').textContent = message;
+  buttons();
+}
+
+function title(book) {
+  if (session) session.metadata = new MediaMetadata({title:book, artist:'King James Bible', album:'Bluetooth audio test'});
+  log('Title requested: ' + book + (session ? '' : ' (unavailable in this browser)'));
+}
+
+function stop(message) {
+  clearTimeout(timer);
+  phase = 'idle';
+  player.pause();
+  player.removeAttribute('src');
+  player.load();
+  if (session) session.metadata = null;
+  render(message);
+}
+
+function play(file, book) {
+  const active = trial;
+  const stage = phase;
+  player.src = file;
+  log('Source set: ' + book);
+  timer = setTimeout(() => stop(book + ' did not start. Try another run.'), 20000);
+  player.play().catch(error => {
+    if (trial !== active || phase !== stage) return;
+    log('Playback failed: ' + error.message);
+    stop('Playback failed. Check your connection and try again.');
+  });
+}
+
+get('start').addEventListener('click', () => {
+  if (phase !== 'idle') return;
+  trial++;
+  interrupted = false;
+  baseline.selectedIndex = display.selectedIndex = ending.selectedIndex = 0;
+  phase = 'starting';
+  log('Trial ' + trial);
+  title('Genesis');
+  render('Starting Genesis…');
+  play('genesis-bluetooth-reading.wav', 'Genesis');
+});
+
+get('switch').addEventListener('click', () => {
+  if (phase !== 'ready' || player.paused) return;
+  phase = 'switching';
+  log('Genesis → Exodus requested');
+  render('Switching to Exodus. Watch the BMW now.');
+  play('exodus-bluetooth-reading.wav', 'Exodus');
+});
+
+player.addEventListener('playing', () => {
+  if (phase === 'idle') return;
+  log('Playing at ' + player.currentTime.toFixed(2) + ' s');
+  if (phase === 'starting' || phase === 'ready') {
+    clearTimeout(timer);
+    phase = 'ready';
+    render('Once the BMW shows Genesis, tap Switch to Exodus.');
+  } else if (phase === 'switching') {
+    clearTimeout(timer);
+    title('Exodus');
+    phase = 'observing';
+    render('Exodus is playing. Watch the BMW for five more seconds.');
+    timer = setTimeout(() => {
+      phase = 'result';
+      render(interrupted ? 'Playback was interrupted. Record what you saw, or stop and retry.' : 'Record what the BMW showed.');
+    }, 5000);
+  }
+});
+
+for (const event of ['emptied','loadstart','waiting','pause','ended','error']) {
+  player.addEventListener(event, () => {
+    if (phase === 'idle') return;
+    log(event);
+    if (event === 'error' || event === 'ended') stop('Playback stopped. Start another trial.');
+    else if (event === 'pause' && phase === 'observing') interrupted = true;
+    else if (event === 'pause' && phase === 'ready') render('Genesis paused. Resume from the phone or stop and try again.');
+  });
+}
+
+function save(switchResult, finalTitle) {
+  const line = 'Trial ' + trial + ' · Startup: ' + baseline.value
+    + ' · Switch: ' + switchResult + (finalTitle ? ' · Final title: ' + finalTitle : '');
+  results.push(line);
+  log(line);
+  const item = document.createElement('li');
+  item.textContent = line;
+  get('history').append(item);
+  stop('Result saved. Tap Start Genesis to repeat.');
+}
+
+for (const field of [baseline, display, ending]) field.addEventListener('change', buttons);
+get('startup-only').addEventListener('click', () => save('Not run', ''));
+get('save').addEventListener('click', () => save(display.value, ending.value));
+get('stop').addEventListener('click', () => {
+  log('Stopped by user');
+  stop('Stopped. Tap Start Genesis to try again.');
+});
+get('copy').addEventListener('click', async () => {
+  const report = ['Genesis to Exodus Bluetooth test', navigator.userAgent, '', 'BMW results',
+    ...results, '', 'Browser events', ...events].join('\n');
+  try {
+    await navigator.clipboard.writeText(report);
+    get('copy-status').textContent = 'Copied.';
+  } catch {
+    const box = document.createElement('textarea');
+    box.setAttribute('aria-label','Results and event log');
+    box.value = report;
+    box.rows = 8;
+    box.readOnly = true;
+    box.style.width = '100%';
+    get('copy-status').replaceChildren('Select and copy the report below.',box);
+    box.select();
+  }
+});
+buttons();
+</script>
+</body>
+</html>
