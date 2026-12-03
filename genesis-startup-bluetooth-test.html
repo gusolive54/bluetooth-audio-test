@@ -1,0 +1,227 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Genesis startup Bluetooth test</title>
+<style>
+  :root { color-scheme:light; font:100%/1.5 system-ui,sans-serif; color:#142638; background:#eef3f7 }
+  body { margin:0 }
+  main { width:min(100% - 2rem, 42rem); margin:2rem auto 4rem }
+  h1 { font-size:clamp(2rem,7vw,3.2rem); line-height:1.05; letter-spacing:-.045em; margin:0 }
+  h2 { font-size:1.25rem; margin:0 0 .75rem }
+  p { margin:.65rem 0 }
+  section,details { background:white; padding:1.15rem; border:1px solid #cbd7e1; border-radius:1rem; margin:1rem 0 }
+  label { display:block; font-weight:700 }
+  select,button { font:inherit; color:inherit; min-height:48px; border-radius:.65rem; border:1px solid #8399ab; background:#fff; padding:.5rem .8rem }
+  select { width:100%; margin:.4rem 0; padding-right:2rem; appearance:none; background:linear-gradient(45deg,transparent 50%,#142638 50%) calc(100% - 17px) 52%/6px 6px no-repeat,linear-gradient(135deg,#142638 50%,transparent 50%) calc(100% - 11px) 52%/6px 6px no-repeat }
+  button { cursor:pointer; font-weight:650 }
+  button:disabled,select:disabled { opacity:.55; cursor:default }
+  .primary { background:#124e70; color:white; border-color:#124e70 }
+  .actions { display:flex; flex-wrap:wrap; gap:.55rem; margin:.75rem 0 }
+  .status { padding:.7rem .85rem; background:#eaf3f9; border-radius:.55rem }
+  .muted { color:#43596b }
+  pre { white-space:pre-wrap; overflow-wrap:anywhere; font-size:.85rem; max-height:17rem; overflow:auto }
+  li { margin:.35rem 0 }
+  [hidden] { display:none !important }
+
+  progress { width:100%; accent-color:#124e70 }
+  a { color:#124e70 }
+
+fieldset { border:0; padding:0; margin:0 }
+legend { font-weight:700; margin:0 0 .5rem }
+</style>
+</head>
+<body>
+<main>
+<h1>Genesis startup Bluetooth test</h1>
+<p>Check whether the BMW shows <strong>Genesis</strong> at startup without flashing “Unknown Track.”</p>
+<p class="muted">While parked, open this page in iPhone Safari with the BMW on Bluetooth Audio. Keep Safari visible and leave the BMW on the same source between trials.</p>
+<section aria-labelledby="trial-heading">
+<h2 id="trial-heading">Start a trial</h2>
+<label for="timing">When to send the Genesis title</label>
+<select id="timing">
+<option value="before">Before requesting playback</option>
+<option value="playing">When playback starts</option>
+<option value="delayed">One second after playback starts</option>
+</select>
+<p>Look at the BMW before tapping Start. Watch for any flash from the moment you tap until the result buttons unlock.</p>
+<div class="actions">
+<button id="start" class="primary">Start Genesis</button>
+<button id="stop" disabled>Stop</button>
+</div>
+<p class="status" id="status" role="status">Choose a timing and tap Start Genesis.</p>
+<p id="unsupported" hidden>This browser cannot set the Bluetooth title. Use iPhone Safari for the BMW test.</p>
+<noscript>Enable JavaScript to run this test.</noscript>
+</section>
+<section aria-labelledby="result-heading">
+<h2 id="result-heading">BMW display</h2>
+<fieldset id="observations" disabled>
+<legend>What happened from the moment you tapped Start?</legend>
+<div class="actions">
+<button data-result="Genesis with no Unknown Track">Genesis with no Unknown Track</button>
+<button data-result="Unknown Track flashed, then Genesis">Unknown Track flashed, then Genesis</button>
+<button data-result="Genesis did not appear">Genesis did not appear</button>
+<button data-result="Other or unsure">Other or unsure</button>
+</div>
+</fieldset>
+<p class="muted">If the screen was already on “Unknown Track” before you tapped or already showed Genesis and you couldn’t tell whether it refreshed, choose <strong>Other or unsure</strong>. Try each timing three times.</p>
+<ul id="history"></ul>
+</section>
+<details>
+<summary>Event log and results</summary>
+<div class="actions"><button id="copy">Copy results and log</button></div>
+<p id="copy-status" role="status"></p>
+<pre id="log" tabindex="0"></pre>
+</details>
+<p class="muted">All three timings use the same recording of Genesis chapters 1 and 2 used in the earlier diagnostic.</p>
+</main>
+<audio id="player" preload="none"></audio>
+<script>
+'use strict';
+const get = id => document.getElementById(id);
+const player = get('player');
+const timing = get('timing');
+const session = window.MediaMetadata && navigator.mediaSession;
+const events = [];
+const results = [];
+let state = 'idle';
+let serial = 0;
+let active;
+let timer;
+get('unsupported').hidden = Boolean(session);
+
+function log(message) {
+  const elapsed = active ? ' +' + Math.round(performance.now() - active.start) + ' ms' : '';
+  events.push(new Date().toISOString() + elapsed + '  ' + message);
+  get('log').textContent = events.join('\n');
+}
+
+function render(message) {
+  get('status').textContent = message;
+  get('start').disabled = timing.disabled = state !== 'idle';
+  get('stop').disabled = state === 'idle';
+  get('observations').disabled = state !== 'result';
+}
+
+function schedule(callback, ms) {
+  clearTimeout(timer);
+  const trial = active;
+  timer = setTimeout(() => {
+    if (active === trial) callback();
+  }, ms);
+}
+
+function finish(message) {
+  clearTimeout(timer);
+  state = 'idle';
+  active = undefined;
+  player.pause();
+  player.removeAttribute('src');
+  player.load();
+  if (session) session.metadata = null;
+  render(message);
+}
+
+function setTitle() {
+  if (session) session.metadata = new MediaMetadata({title:'Genesis', artist:'King James Bible', album:'Genesis'});
+  log('Title requested: Genesis' + (session ? '' : ' (Media Session unavailable)'));
+}
+
+function start() {
+  if (state !== 'idle') return;
+  active = {id:++serial, choice:timing.value, label:timing.selectedOptions[0].textContent, start:performance.now()};
+  const trial = active;
+  state = 'starting';
+  log('Trial ' + trial.id + ' · ' + trial.label);
+  player.src = 'genesis-bluetooth-reading.wav';
+  log('Source set: Genesis');
+  if (trial.choice === 'before') setTitle();
+  render('Starting the recording. Watch the BMW now.');
+  schedule(() => {
+    log('Playback startup timeout');
+    finish('Audio did not start. Try again once the BMW display settles.');
+  }, 25000);
+  log('Playback requested');
+  player.play().catch(error => {
+    if (active !== trial) return;
+    log('Playback failed: ' + error.message);
+    finish('Playback failed. Check your connection and try again.');
+  });
+}
+
+function observe() {
+  state = 'watching';
+  render('Keep watching the BMW for five more seconds.');
+  schedule(() => {
+    state = 'result';
+    render('Record what the BMW showed.');
+  }, 5000);
+}
+
+player.addEventListener('playing', () => {
+  if (!active) return;
+  log('Playing at ' + player.currentTime.toFixed(2) + ' s');
+  if (state !== 'starting') return;
+  clearTimeout(timer);
+  if (active.choice === 'delayed') {
+    state = 'delay';
+    render('Playback started. Genesis title will be sent in one second.');
+    schedule(() => {
+      setTitle();
+      observe();
+    }, 1000);
+  } else {
+    if (active.choice === 'playing') setTitle();
+    observe();
+  }
+});
+
+for (const event of ['loadstart','waiting','pause','ended','error']) {
+  player.addEventListener(event, () => {
+    if (!active) return;
+    log(event === 'error' && player.error ? 'Audio error ' + player.error.code : event);
+    if (event === 'error' || event === 'ended') finish('Playback stopped. Start a new trial.');
+    if (event === 'pause' && state !== 'result' && player.paused) finish('Playback paused before the observation finished. Start a new trial.');
+  });
+}
+
+for (const button of document.querySelectorAll('[data-result]')) {
+  button.addEventListener('click', () => {
+    if (state !== 'result') return;
+    const result = 'Trial ' + active.id + ' · ' + active.label + ' · ' + button.dataset.result;
+    results.push(result);
+    log('BMW observation: ' + button.dataset.result);
+    const item = document.createElement('li');
+    item.textContent = result;
+    get('history').append(item);
+    finish('Result saved. Wait for the BMW display to settle, then start another trial.');
+  });
+}
+
+get('start').addEventListener('click', start);
+get('stop').addEventListener('click', () => {
+  log('Stopped by user');
+  finish('Stopped. Wait for the display to settle before the next trial.');
+});
+
+get('copy').addEventListener('click', async () => {
+  const report = ['Genesis startup Bluetooth test', navigator.userAgent, '', 'BMW results',
+    ...results, '', 'Browser events', ...events].join('\n');
+  try {
+    await navigator.clipboard.writeText(report);
+    get('copy-status').textContent = 'Copied.';
+  } catch {
+    const box = document.createElement('textarea');
+    box.setAttribute('aria-label','Results and event log');
+    box.value = report;
+    box.readOnly = true;
+    box.rows = 8;
+    box.style.width = '100%';
+    get('copy-status').replaceChildren('Select and copy the report below.',box);
+    box.select();
+  }
+});
+</script>
+</body>
+</html>
