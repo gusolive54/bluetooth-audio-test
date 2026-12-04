@@ -1,0 +1,134 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Genesis player sandbox</title>
+<style>
+:root { font: 100%/1.5 system-ui,sans-serif; color: #142638; background: #eef3f7 }
+body { margin: 0 }
+main { width: min(100% - 2rem, 38rem); margin: 3rem auto }
+h1 { margin-bottom: .3rem; font-size: clamp(2rem,8vw,3rem); line-height: 1.1 }
+section { margin: 1rem 0; border: 1px solid #cbd7e1; border-radius: 1rem; padding: 1.15rem; background: white }
+h2 { font-size: 1.2rem; margin: 0 0 .75rem }
+.actions { display: flex; gap: .6rem; flex-wrap: wrap }
+button { font: inherit; font-weight: 650; min-height: 48px; padding: .5rem .85rem; background: white; color: inherit; border: 1px solid #8399ab; border-radius: .65rem }
+button.primary, button[aria-current="true"] { background: #124e70; color: white; border-color: #124e70 }
+button:disabled { opacity: .55 }
+#status { background: #eaf3f9; padding: .65rem; border-radius: .55rem }
+.muted { color: #43596b }
+</style>
+</head>
+<body>
+<main>
+  <h1>Genesis player sandbox</h1>
+  <p>Try chapter navigation with one continuous recording and a fixed Bluetooth title.</p>
+  <section aria-labelledby="player-heading">
+    <h2 id="player-heading">Genesis</h2>
+    <div class="actions">
+      <button id="play" class="primary">Play Genesis</button>
+      <button id="pause" disabled>Pause</button>
+    </div>
+    <p id="position">Chapter 1 · 0:00</p>
+    <div class="actions" aria-label="Chapters">
+      <button id="chapter-1" aria-current="true" disabled>Chapter 1</button>
+      <button id="chapter-2" disabled>Chapter 2</button>
+    </div>
+    <p id="status" role="status">Tap Play Genesis to begin.</p>
+  </section>
+  <p class="muted">While parked, use iPhone Safari with the BMW on Bluetooth Audio. After the display settles, try both chapter buttons. To hear a natural chapter change, let Chapter 1 play into Chapter 2 at about 4:16. Watch whether the BMW keeps showing Genesis during each transition.</p>
+  <p class="muted">This prototype uses the same synthesized recording as the earlier test. Audio source: <a href="https://www.publicdomainaudiobibles.com/KJV.html">Public Domain Audio Bibles</a>.</p>
+</main>
+<audio id="audio" preload="metadata" src="genesis-bluetooth-reading.wav"></audio>
+<script>
+'use strict';
+
+const chapterTwo = 255.918125;
+const get = id => document.getElementById(id);
+const audio = get('audio');
+const play = get('play');
+const pause = get('pause');
+const chapters = [get('chapter-1'), get('chapter-2')];
+const session = window.MediaMetadata && navigator.mediaSession;
+let titlePublished = false;
+let started = false;
+let opening = false;
+
+function status(text) {
+  get('status').textContent = text;
+}
+
+function render() {
+  const time = audio.currentTime;
+  const chapter = time >= chapterTwo ? 2 : 1;
+  const clock = Math.floor(time / 60) + ':' + String(Math.floor(time % 60)).padStart(2, '0');
+  get('position').textContent = 'Chapter ' + chapter + ' · ' + clock;
+  play.disabled = opening || !audio.paused;
+  play.textContent = started && !audio.ended ? 'Resume Genesis' : 'Play Genesis';
+  pause.disabled = audio.paused;
+  chapters.forEach((button, index) => {
+    button.disabled = !started || !Number.isFinite(audio.duration);
+    if (chapter === index + 1) button.setAttribute('aria-current', 'true');
+    else button.removeAttribute('aria-current');
+  });
+}
+
+play.addEventListener('click', async () => {
+  if (opening || !audio.paused) return;
+  if (session && !titlePublished) {
+    session.metadata = new MediaMetadata({title:'Genesis', artist:'King James Bible', album:'Genesis'});
+    titlePublished = true;
+  }
+  opening = true;
+  status('Starting playback…');
+  render();
+  try {
+    await audio.play();
+    started = true;
+    status('Playing Genesis.');
+  } catch (error) {
+    status(error.name === 'AbortError' ? 'Paused.' : 'Could not start audio. Tap Play Genesis to retry.');
+  } finally {
+    opening = false;
+    render();
+  }
+});
+
+pause.addEventListener('click', () => audio.pause());
+chapters.forEach((button, index) => {
+  button.addEventListener('click', () => {
+    if (button.disabled) return;
+    // A chapter change only seeks. The source and Media Session title stay in place.
+    const target = index === 0 ? 0 : chapterTwo;
+    if (Math.abs(audio.currentTime - target) < .01) return;
+    audio.currentTime = target;
+    status('Jumping to Chapter ' + (index + 1) + '…');
+  });
+});
+
+for (const event of ['timeupdate', 'loadedmetadata', 'play']) audio.addEventListener(event, render);
+audio.addEventListener('playing', () => {
+  started = true;
+  status('Playing Genesis.');
+  render();
+});
+audio.addEventListener('seeked', () => {
+  status(audio.paused ? 'Chapter selected. Tap Resume Genesis to continue.' : 'Playing Genesis.');
+  render();
+});
+audio.addEventListener('pause', () => {
+  status(audio.ended ? 'Recording finished.' : 'Paused.');
+  render();
+});
+audio.addEventListener('ended', () => {
+  status('Recording finished.');
+  render();
+});
+audio.addEventListener('error', () => {
+  status('The recording could not load. Reload this page to try again.');
+  render();
+});
+render();
+</script>
+</body>
+</html>
